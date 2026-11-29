@@ -80,6 +80,28 @@ class PlanServer(http.server.ThreadingHTTPServer):
     file_storage: ProjectStorage
     app_mode: bool
     app_sessions: desktop_win.AppSessionTracker
+    shutdown_lock: threading.Lock
+    shutdown_requested: bool
+
+    def request_shutdown(self, *, close_delay: float = 0.35) -> bool:
+        """Trigger an idempotent asynchronous graceful shutdown."""
+        with self.shutdown_lock:
+            if self.shutdown_requested:
+                return False
+            self.shutdown_requested = True
+
+        def _stop():
+            self.app_sessions.close_all()
+            if self.app_mode and self.app_sessions.has_hwnds():
+                if close_delay > 0:
+                    # Allow window.close() from the app page to finish before falling back to WM_CLOSE.
+                    time.sleep(close_delay)
+                self.app_sessions.close_tracked_windows()
+            with contextlib.suppress(Exception):
+                self.shutdown()
+
+        threading.Thread(target=_stop, name="plan-shutdown", daemon=True).start()
+        return True
 
     def server_close(self):
         if getattr(self, 'app_sessions', None) is not None:
@@ -386,6 +408,21 @@ class ProjectHandler(http.server.SimpleHTTPRequestHandler):
             focused, hwnd = cast(PlanServer, self.server).app_sessions.focus_active_window()
             self.send_json(200, {"focused": focused, "hwnd": hwnd})
             return
+        if endpoint == "/api/shutdown":
+            expected_host = f"127.0.0.1:{cast(PlanServer, self.server).server_port}"
+            if (
+                not self._same_loopback_host()
+                or self.headers.get("Origin") != f"http://{expected_host}"
+                or self.headers.get("X-Plan-Shutdown") != "1"
+            ):
+                self.close_connection = True
+                self.send_json(403, {"error": "Shutdown authorization failed"})
+                return
+            self.close_connection = True
+            self.send_json(200, {"ok": True, "shuttingDown": True})
+            self.wfile.flush()
+            cast(PlanServer, self.server).request_shutdown()
+            return
         if endpoint not in ("/api/projects", "/api/projects/changes"):
             self.send_json(404, {"error": "Unknown endpoint"})
             return
@@ -438,6 +475,8 @@ def create_server(port, data_dir, *, native_files=True, app_mode=False):
     server.file_storage = storage
     server.app_mode = bool(app_mode)
     server.app_sessions = desktop_win.AppSessionTracker()
+    server.shutdown_lock = threading.Lock()
+    server.shutdown_requested = False
     # Automated tests pass native_files=False: no chooser, no %LOCALAPPDATA%, and the browser
     # fallback is reported as unsupported. Production remains native-first.
     server.file_failed = native_files and native_windows_available()

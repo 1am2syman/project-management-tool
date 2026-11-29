@@ -480,6 +480,83 @@ class DesktopServerEndpointTests(unittest.TestCase):
             self.assertTrue(try_focus_running_instance(server.server_port))
         self.assertEqual(focused_calls, [123456])
 
+    def test_shutdown_endpoint_auth_and_graceful_stop(self):
+        server = create_server(0, self.data_dir, native_files=False, app_mode=False)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def cleanup():
+            server.app_sessions.close_all()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.addCleanup(cleanup)
+        origin = f"http://127.0.0.1:{server.server_port}"
+
+        # Reject missing header, missing Origin, and foreign Origin.
+        for headers in (
+            {"Content-Length": "0", "Origin": origin},
+            {"Content-Length": "0", "X-Plan-Shutdown": "1"},
+            {"Content-Length": "0", "X-Plan-Shutdown": "1", "Origin": "https://evil.example"},
+            {"Content-Length": "0", "X-Plan-Shutdown": "1", "Origin": origin, "Host": "evil.example"},
+        ):
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as conn:
+                conn.request("POST", "/api/shutdown", body=b"", headers=headers)
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 403, f"Expected 403 for headers {headers}")
+        self.assertTrue(thread.is_alive())
+        self.assertFalse(server.shutdown_requested)
+
+        # Valid same-origin shutdown returns 200 and stops serve_forever cleanly.
+        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as conn:
+            conn.request(
+                "POST",
+                "/api/shutdown",
+                body=b"",
+                headers={"Content-Length": "0", "Origin": origin, "X-Plan-Shutdown": "1"},
+            )
+            resp = conn.getresponse()
+            payload = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(payload, {"ok": True, "shuttingDown": True})
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive(), "serve_forever should exit after /api/shutdown")
+        self.assertTrue(server.app_sessions.stop_event.is_set())
+        self.assertFalse(server.request_shutdown(), "request_shutdown must be idempotent")
+
+    def test_shutdown_in_app_mode_invokes_tracked_window_close_fallback(self):
+        server = create_server(0, self.data_dir, native_files=False, app_mode=True)
+        closed_hwnds = []
+        server.app_sessions.set_close_callback(lambda hwnd: closed_hwnds.append(hwnd) or True)
+        server.app_sessions.add_hwnd(424242)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def cleanup():
+            server.app_sessions.close_all()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.addCleanup(cleanup)
+        origin = f"http://127.0.0.1:{server.server_port}"
+
+        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as conn:
+            conn.request(
+                "POST",
+                "/api/shutdown",
+                body=b"",
+                headers={"Content-Length": "0", "Origin": origin, "X-Plan-Shutdown": "1"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+        self.assertEqual(resp.status, 200)
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(closed_hwnds, [424242])
+
 
 if __name__ == "__main__":
     unittest.main()

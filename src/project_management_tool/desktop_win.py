@@ -294,6 +294,7 @@ class AppSessionTracker:
         self._hwnds: list[int] = []
         self.stop_event = threading.Event()
         self._focus_callback: Callable[[int], bool] | None = None
+        self._close_callback: Callable[[int], bool] | None = None
 
     def register_session(self) -> int:
         with self._lock:
@@ -326,6 +327,14 @@ class AppSessionTracker:
         with self._lock:
             self._focus_callback = callback
 
+    def set_close_callback(self, callback: Callable[[int], bool] | None) -> None:
+        with self._lock:
+            self._close_callback = callback
+
+    def has_hwnds(self) -> bool:
+        with self._lock:
+            return bool(self._hwnds)
+
     def focus_active_window(self) -> tuple[bool, int | None]:
         with self._lock:
             hwnds = list(self._hwnds)
@@ -338,6 +347,19 @@ class AppSessionTracker:
             else:
                 return True, hwnd
         return False, None
+
+    def close_tracked_windows(self) -> list[int]:
+        with self._lock:
+            hwnds = list(self._hwnds)
+            callback = self._close_callback
+        if callback is None:
+            return []
+        closed: list[int] = []
+        for hwnd in hwnds:
+            with contextlib.suppress(Exception):
+                if callback(hwnd):
+                    closed.append(hwnd)
+        return closed
 
     def close_all(self) -> None:
         self.stop_event.set()
@@ -883,6 +905,8 @@ def _win32_user32():
     user32.GetForegroundWindow.restype = wt.HWND
     user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
     user32.AttachThreadInput.restype = wt.BOOL
+    user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    user32.PostMessageW.restype = wt.BOOL
     kernel32.GetCurrentThreadId.argtypes = []
     kernel32.GetCurrentThreadId.restype = wt.DWORD
     kernel32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
@@ -970,6 +994,17 @@ def is_window_alive(hwnd: int) -> bool:
         return False
     _, wt, _, _, user32, _ = _win32_user32()
     return bool(user32.IsWindow(wt.HWND(hwnd)))
+
+
+def close_window(hwnd: int) -> bool:
+    """Post WM_CLOSE to a tracked Plan app window on Windows."""
+    if os.name != "nt" or not hwnd:
+        return False
+    _, wt, _, _, user32, _ = _win32_user32()
+    handle = wt.HWND(hwnd)
+    if not user32.IsWindow(handle):
+        return False
+    return bool(user32.PostMessageW(handle, 0x0010, 0, 0))  # WM_CLOSE
 
 
 def focus_window(hwnd: int) -> bool:
@@ -1069,6 +1104,7 @@ def launch_and_track(
         file_access=file_access,
     )
     session_tracker.set_focus_callback(focus_window)
+    session_tracker.set_close_callback(close_window)
 
     browser = find_browser()
     if browser is None:

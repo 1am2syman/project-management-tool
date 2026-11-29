@@ -9,7 +9,7 @@ export async function openProjectStorage() {
   const badge = document.querySelector('#save-status'), historyButton = document.querySelector('#historybtn');
   const browserOnly = document.documentElement?.dataset.storage === 'browser';
   let store, initial = null, base = null, revision = null, dataFile = null;
-  let attempt = null, fault = null, rejected = null, blocked = false, retrying = false, writer = browserOnly, releaseLock;
+  let attempt = null, fault = null, rejected = null, blocked = false, retrying = false, allowUnload = false, writer = browserOnly, releaseLock;
   const acknowledged = new Set();
   const paint = (text, kind = '', detail = '', clickable = false) => {
     if (badge) { badge.textContent = text; badge.dataset.state = kind; badge.title = detail || text; badge.disabled = !clickable; }
@@ -134,11 +134,14 @@ export async function openProjectStorage() {
   }
   badge?.addEventListener('click', () => { if (blocked) return; void retry(); });
   window.addEventListener('beforeunload', event => {
+    if (allowUnload) return;
     if (attempt || store?.pending || store?.unsubmitted) { event.preventDefault(); event.returnValue = ''; }
   });
   return {
     initial, writer, markStale, retry, commit,
     mode: () => browserOnly ? 'browser' : 'disk',
+    hasUnconfirmed: () => !!(attempt || fault || blocked),
+    allowQuitUnload: () => { allowUnload = true; },
     expectedDataFile: () => dataFile,
     async ownsRevision(value) { await store?.whenIdle?.(); return acknowledged.has(value); },
     async currentRevision() { await health(); return (await read()).revision; },
