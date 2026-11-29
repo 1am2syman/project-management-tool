@@ -2,6 +2,8 @@
 import { appState } from './appstate.js';
 export const DENSITY = { compact: { row: 24, bar: 18 }, roomy: { row: 34, bar: 26 } };
 export const dims = { row: 24, bar: 18, msz: 14, name: 'compact' };
+// Height of the thin "N hidden" strip that stands in for rows left out of Critical path only.
+export const GAP_H = 16;
 
 export function setDensity(name, { persist = true } = {}) {
   name = name === 'compact' ? 'compact' : 'auto';
@@ -26,6 +28,7 @@ export function apply() {
   s.setProperty('--row', `${dims.row}px`);
   s.setProperty('--bar', `${dims.bar}px`);
   s.setProperty('--msz', `${dims.msz}px`);
+  s.setProperty('--gap-h', `${GAP_H}px`);
   document.documentElement.dataset.density = dims.name;
 }
 export function initDensity() {

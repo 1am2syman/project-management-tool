@@ -162,7 +162,7 @@ export function createGrid(ctx) {
     const key = `${VIS().map((c) => c.id).join()}`, ids = rowHtml.map((r) => r[0]).join();
     if (key !== shownKey || ids !== shownIds || !totEl || !totEl.isConnected) { // structure changed: rebuild everything
       setHTML(body, rowHtml.map((r) => r[1]).join('') + totHtml + '<div class="pad"></div>');
-      shown = new Map(); body.querySelectorAll(':scope > .r[data-id]').forEach((el, i) => shown.set(rowHtml[i][0], { el, html: rowHtml[i][1] }));
+      shown = new Map(); body.querySelectorAll(':scope > .r:not(.tot)').forEach((el, i) => shown.set(rowHtml[i][0], { el, html: rowHtml[i][1] }));
       totEl = body.querySelector(':scope > .r.tot'); totShown = totHtml; shownKey = key; shownIds = ids; return;
     }
     const changed = rowHtml.filter(([id, html]) => shown.get(id).html !== html);
@@ -184,12 +184,13 @@ export function createGrid(ctx) {
       try { editing.inp.remove(); } finally { editing.detaching = false; }
     }
     applyTpl(); renderHead();
-    const rows = store.rows;
     let maxDur = 1; for (const t of store.tasks) { const f = store.info.get(t.id); if (!f.summary) maxDur = Math.max(maxDur, store.duration(t.id)); }
     const rowHtml = [];
-    for (const t of rows) {
-      const f = store.info.get(t.id);
-      rowHtml.push([t.id, `<div role="row" class="r${ctx.relClass(t.id)}${t.id === ui.selId ? ' on' : ''}${f.summary ? ' sum' : ''}${f.critical && store.critical && !f.summary ? ' crit' : ''}" data-id="${t.id}" aria-level="${t.level + 1}"${f.summary ? ` aria-expanded="${!store.collapsed.has(t.id)}"` : ''}><div class="c rn" data-col="rn">${store.readOnly ? '' : '<span class="row-handle" aria-hidden="true" title="Drag to reorder; drop in the middle of a row to nest">⠿</span>'}<span>${f.i + 2}</span></div>${VIS().map((c) => cell(t, f, c, maxDur)).join('')}</div>`]);
+    for (const item of ctx.layout.items) {
+      // Critical path only: a run of rows left out of view becomes one thin strip (its key changes with the run, so the rows are rebuilt)
+      if (item.gap) { rowHtml.push([item.key + ':' + item.gap, `<div role="row" class="r gap" data-gap="${item.gap}" aria-label="${item.gap} hidden row${item.gap === 1 ? '' : 's'} not on the critical path"><div class="c rn"></div><div class="c gp"><span>${item.gap} hidden</span></div></div>`]); continue; }
+      const t = item.task, f = store.info.get(t.id);
+      rowHtml.push([t.id, `<div role="row" class="r${ctx.relClass(t.id)}${t.id === ui.selId ? ' on' : ''}${f.summary ? ' sum' : ''}${f.critical && store.critical && !f.summary ? ' crit' : ''}" data-id="${t.id}" aria-level="${t.level + 1}"${f.summary ? ` aria-expanded="${!store.collapsed.has(t.id)}"` : ''}><div class="c rn" data-col="rn">${store.readOnly || ctx.critOnly ? '' : '<span class="row-handle" aria-hidden="true" title="Drag to reorder; drop in the middle of a row to nest">⠿</span>'}<span>${f.i + 2}</span></div>${VIS().map((c) => cell(t, f, c, maxDur)).join('')}</div>`]);
     }
     const P = store.project, pd = store.work.count(P.start, P.end);
     let tot = '<div class="c rn">Σ</div>';
@@ -289,7 +290,7 @@ export function createGrid(ctx) {
   }
 
   function moveSel(dr, dc) {
-    const rows = store.rows; if (!rows.length) return;
+    const rows = ctx.layout.rows; if (!rows.length) return;
     let ri = rows.findIndex((t) => t.id === ui.selId); if (ri < 0) ri = 0;
     const vc = VIS();
     let ci = vc.findIndex((c) => c.id === ui.col); if (ci < 0) ci = 0;

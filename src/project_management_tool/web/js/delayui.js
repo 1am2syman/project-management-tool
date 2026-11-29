@@ -113,10 +113,10 @@ export function createDelayUI(ctx) {
     let out = '';
     if (vis.any) {
       const rowH = dims.row, barH = dims.bar;
-      store.rows.forEach((t, i) => {
+      for (const t of ctx.layout.rows) {
         const f = store.info.get(t.id), a = t.agr;
-        if (f.summary || !a) return;
-        const top = i * rowH + (rowH - barH) / 2, cy = i * rowH + rowH / 2;
+        if (f.summary || !a) continue;
+        const rowTop = g.rowTop(t.id), top = rowTop + (rowH - barH) / 2, cy = rowTop + rowH / 2;
         if (t.ms) {
           const x = g.xOf(a.f), s = dims.msz * 0.5 + 3;
           out += `<path class="dly-agr-ms" d="M${x} ${cy - s - 2}L${x + s + 2} ${cy}L${x} ${cy + s + 2}L${x - s - 2} ${cy}Z"><title>Agreed ${fmtDate(a.f)}</title></path>`;
@@ -128,7 +128,7 @@ export function createDelayUI(ctx) {
         if (od) { const bx = g.pixel(g.xOf(f.end)) + 8, w = 122; out += `<g class="dly-od-g" data-dly-overdue="${t.id}" role="button" aria-label="${esc(t.name)}: overdue ${od} days, update?"><rect x="${bx}" y="${cy - 9}" width="${w}" height="18" rx="9"/><text x="${bx + w / 2}" y="${cy + 3.5}" text-anchor="middle">Overdue ${od}d · update?</text></g>`; }
         const m = DL.ganttModel(store, t.id);
         if (m?.leadIn) out += `<line class="dly-lead" x1="${g.pixel(g.xOf(m.leadIn.from)) + 1}" x2="${g.pixel(g.xOf(m.leadIn.to)) + 1}" y1="${cy}" y2="${cy}"/><circle class="dly-lead-dot" cx="${g.pixel(g.xOf(m.leadIn.from)) + 1}" cy="${cy}" r="2.5"/>`;
-      });
+      }
     }
     if (out !== layerMarkup) { layerMarkup = out; setSVG(layer, out); }
   };

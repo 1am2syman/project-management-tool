@@ -1183,3 +1183,18 @@ html[data-density=auto] .bar:not(.summary):not(.ms):hover>.label:not(.out){right
   .task-dialog .td-grid,.task-dialog .td-sum-actuals,.task-dialog .td-dly-grid,.task-dialog .td-name-row,.task-dialog .td-sched-row{grid-template-columns:1fr}
   .task-dialog .td-head,.task-dialog .m-body,.task-dialog .td-footer{padding-left:14px;padding-right:14px}
 }
+
+/* ---- Critical path only: rows off the path are left out, and each run of them is one thin "N hidden" strip ---- */
+.crit-only svg.bg{background:var(--mb-paper)}
+.crit-only .r:nth-child(even):not(.sum):not(.on):not(:hover):not(.gap){background:var(--mb-paper)}
+.r.gap,.r.gap:hover,.r.gap:nth-child(even){display:flex;align-items:center;height:var(--gap-h);background:var(--mb-paper);box-shadow:none;cursor:default}
+.r.gap::before{content:"";position:absolute;left:44px;right:0;top:50%;border-top:1px dashed #cfc9ba;pointer-events:none}
+.r.gap .c{border:0;height:100%;box-shadow:none}
+.r.gap>.c.rn{width:44px;flex:none;background:#f6f4ee}
+.r.gap>.c.gp{background:transparent;padding:0 0 0 10px;flex:none}
+.r.gap>.c.gp::after{display:none}
+.r.gap .gp span,.gap-strip span{position:relative;z-index:1;background:var(--mb-paper);padding:0 6px;font:500 10px/1 var(--mono);letter-spacing:.02em;color:#8b877d;white-space:nowrap}
+.gap-strips{position:absolute;left:0;top:0;z-index:1;pointer-events:none}
+.gap-strip{position:absolute;left:0;display:flex;align-items:center;background:rgba(22,21,19,.025)}
+.gap-strip::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dashed #cfc9ba}
+.gap-strip span{position:sticky;left:10px;margin-left:10px}

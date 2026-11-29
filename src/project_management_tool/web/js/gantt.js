@@ -4,7 +4,7 @@ import { DAY, MONTHS, dow, today, fmtDate, ymd } from './model.js';
 import { setHTML, setSVG, esc } from './dom.js';
 import { appState } from './appstate.js';
 
-import { dims } from './dims.js';
+import { dims, GAP_H } from './dims.js';
 const PAD_B = 40;
 const monday = (d) => d - ((dow(d) + 6) % 7);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -53,11 +53,17 @@ export function createGantt(ctx) {
   const root = $('#app'), gb = $('#gb'), canvas = $('#canvas'), bg = $('#bg'), linksEl = $('#links'), barsEl = $('#bars'), linkdrag = $('#linkdrag');
   const ghdin = $('#ghdin'), tip = $('#tip'), seg = $('#zoomseg');
   const rowsel = document.createElement('div'); rowsel.className = 'rowsel'; canvas.insertBefore(rowsel, $('#links'));
+  // Critical path only: one dashed strip per run of hidden rows, labelled with how many it stands for.
+  const gapsEl = document.createElement('div'); gapsEl.className = 'gap-strips'; gapsEl.setAttribute('aria-hidden', 'true'); canvas.insertBefore(gapsEl, $('#links'));
+  function renderGaps() {
+    const markup = ctx.layout.strips().map((s) => `<div class="gap-strip" style="top:${s.y}px;height:${GAP_H}px;width:${W}px"><span>${s.n} hidden</span></div>`).join('');
+    if (gapsEl._markup !== markup) { setHTML(gapsEl, markup); gapsEl._markup = markup; }
+  }
   const linksHiEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   linksHiEl.classList.add('links', 'links-hi'); canvas.insertBefore(linksHiEl, barsEl);
   const slackEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   slackEl.classList.add('slack-overlay'); slackEl.setAttribute('aria-hidden', 'true'); canvas.insertBefore(slackEl, barsEl);
-  const slackRows = () => store.rows.filter((t) => ui.slackMode !== 'off' && (ui.slackMode === 'all' || ui.selId === t.id) && !store.info.get(t.id).summary);
+  const slackRows = () => ctx.layout.rows.filter((t) => ui.slackMode !== 'off' && (ui.slackMode === 'all' || ui.selId === t.id) && !store.info.get(t.id).summary);
   function slackEnd() {
     let end = store.project.end;
     for (const t of slackRows()) { const f = store.info.get(t.id); if (f.float > 0) end = Math.max(end, f.latestEnd); if (f.freeFloat > 0) end = Math.max(end, f.freeEnd); }
@@ -98,9 +104,9 @@ export function createGantt(ctx) {
     const target = Math.max(slackEnd() + 45, origin + Math.ceil(vw / ppd) + 7);
     endDay = origin + Math.ceil((target - origin) / 14) * 14;
     W = (endDay - origin) * ppd;
-    taskH = store.rows.length * dims.row;
+    taskH = ctx.layout.height();
     H = taskH + dims.row + 4 + PAD_B; // match the grid's total row and bottom padding for scroll sync
-    const key = `${origin}|${endDay}|${ppd}|${H}|${JSON.stringify(store.calendar)}`;
+    const key = `${origin}|${endDay}|${ppd}|${H}|${ctx.layout.sig}|${JSON.stringify(store.calendar)}`;
     if (key === layoutKey) return;
     layoutKey = key;
     buildHead(); buildBg();
@@ -155,7 +161,9 @@ export function createGantt(ctx) {
     } else { bgDefs = ''; bgBody = ''; }
     const holidays = store.work.holidays.filter((day) => day >= origin && day < endDay).map((day) => `<rect x="${xOf(day)}" y="0" width="${Math.max(1, ppd)}" height="${taskH}" fill="rgba(245,158,11,.14)"/>`).join('');
     bg.setAttribute('width', W); bg.setAttribute('height', taskH);
-    setSVG(bg, bgDefs + bgBody + holidays);
+    // With rows left out the fixed-height stripes no longer line up, so the row lines are drawn explicitly
+    const lines = ctx.layout.plain ? '' : ctx.layout.lines().map((y) => `<rect x="0" y="${y - 1}" width="${W}" height="1" fill="rgba(22,21,19,.06)"/>`).join('');
+    setSVG(bg, bgDefs + bgBody + holidays + lines);
   }
 
   // ---------- bars ----------
@@ -198,11 +206,11 @@ export function createGantt(ctx) {
   const relClass = (id) => ctx.relClass(id);
   function renderBars() {
     const seen = new Set();
-    store.rows.forEach((t, i) => {
+    ctx.layout.rows.forEach((t) => {
       const f = store.info.get(t.id); let el = barEls.get(t.id);
       if (!el) { el = makeBar(t.id); barEls.set(t.id, el); barsEl.appendChild(el); }
       seen.add(t.id);
-      let x1 = xOf(f.start), x2 = xOf(f.end); const y = i * dims.row + (dims.row - dims.bar) / 2;
+      let x1 = xOf(f.start), x2 = xOf(f.end); const y = ctx.layout.top(t.id) + (dims.row - dims.bar) / 2;
       [x1, x2] = nudged(t, f, x1, x2);
       const ms = t.ms && !f.summary;
       const rc = relClass(t.id);
@@ -242,8 +250,8 @@ export function createGantt(ctx) {
   }
 
   // ---------- links ----------
-  function anchor(id, end, rowIdx) {
-    const f = store.info.get(id), t = store.byId.get(id), y = rowIdx * dims.row + dims.row / 2;
+  function anchor(id, end, rowTop) {
+    const f = store.info.get(id), t = store.byId.get(id), y = rowTop + dims.row / 2;
     if (t.ms && !f.summary) return [pixel(xOf(f.start)) + (end === 's' ? -1 : 1) * (dims.msz / 2 + 4), y];
     return [end === 's' ? pixel(xOf(f.start) + 1) : Math.max(pixel(xOf(f.start) + 1) + 6, pixel(xOf(f.end) - 1)), y];
   }
@@ -264,7 +272,7 @@ export function createGantt(ctx) {
     });
   }
   function renderLinks() {
-    const idx = new Map(store.rows.map((t, i) => [t.id, i]));
+    const idx = new Map(ctx.layout.rows.map((t) => [t.id, ctx.layout.top(t.id)]));
     linksEl.setAttribute('width', W); linksEl.setAttribute('height', H);
     linksHiEl.setAttribute('width', W); linksHiEl.setAttribute('height', H);
     const want = [];
@@ -295,13 +303,12 @@ export function createGantt(ctx) {
 
   function renderSlack() {
     slackEl.setAttribute('width', W); slackEl.setAttribute('height', taskH);
-    const indices = new Map(store.rows.map((task, i) => [task.id, i]));
     // A slack tail continues from the task's finish: the thick part reaches the free-slack
     // limit, the thin dashed part continues to the total-slack limit. Only the selected task gets a label.
     const markup = slackRows().map((task) => {
       const f = store.info.get(task.id), total = f.float > 0 ? f.float : 0, free = f.freeFloat > 0 ? f.freeFloat : 0;
       if (!total && !free) return '';
-      const cy = pixel(indices.get(task.id) * dims.row + dims.row / 2), h = Math.max(3, Math.round(dims.bar * 0.18)), y = cy - h / 2;
+      const cy = pixel(ctx.layout.top(task.id) + dims.row / 2), h = Math.max(3, Math.round(dims.bar * 0.18)), y = cy - h / 2;
       const edge = (day) => pixel(task.ms ? xOf(day) : xOf(day) - 1); // milestone centre or bar's right edge
       const x0 = task.ms ? pixel(xOf(f.start) + dims.msz * 0.72) : edge(f.end);
       const xTotal = total ? edge(task.ms ? f.latestStart : f.latestEnd) : x0, xFree = free ? edge(task.ms ? f.freeStart : f.freeEnd) : x0, xEnd = Math.max(xTotal, xFree);
@@ -323,16 +330,17 @@ export function createGantt(ctx) {
 
   // ---------- render ----------
   // Fit follows the project: refit when the pane, tasks, dates, rows, density or slack change (not while dragging).
-  const fitKeyNow = () => `${gb.clientWidth}|${store.rev}|${store.rows.map((t) => t.id).join()}|${dims.row}|${dims.bar}|${ui.slackMode === 'selected' ? `s:${ui.selId}` : ui.slackMode}|${slackEnd()}`;
+  const fitKeyNow = () => `${gb.clientWidth}|${store.rev}|${ctx.layout.rows.map((t) => t.id).join()}|${ctx.layout.sig}|${dims.row}|${dims.bar}|${ui.slackMode === 'selected' ? `s:${ui.selId}` : ui.slackMode}|${slackEnd()}`;
   function render() {
     if (fitMode && !fitting && !drag && origin != null && fitKeyNow() !== fitKey) { fit(); return; }
     layout();
     root.classList.toggle('crit-on', store.critical);
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
     if (pendShift) { gb.scrollLeft += pendShift; if (drag && drag.cx0 != null) drag.cx0 += pendShift; pendShift = 0; }
-    const si = store.rows.findIndex((t) => t.id === ui.selId);
-    rowsel.style.display = si >= 0 ? '' : 'none'; rowsel.style.top = si * dims.row + 'px';
-    renderBars(); renderLinks(); renderSlack(); ctx.delay?.decorate({ canvas, W, H: taskH, xOf, pixel });
+    const si = ctx.layout.top(ui.selId);
+    rowsel.style.display = si >= 0 ? '' : 'none'; rowsel.style.top = si + 'px';
+    renderGaps();
+    renderBars(); renderLinks(); renderSlack(); ctx.delay?.decorate({ canvas, W, H: taskH, xOf, pixel, rowTop: ctx.layout.top });
     if (!drag) syncHead(); // while dragging, scrolling (autoscroll/pan) already syncs through the scroll event; reading scrollLeft here would force a layout
     updateSeg();
   }
@@ -363,7 +371,7 @@ export function createGantt(ctx) {
   function fit() {
     const P = store.project, vw = gb.clientWidth;
     vwCache = vw;
-    if (vw < 60 || !store.rows.length) { fitKey = fitKeyNow(); fitting = true; try { render(); } finally { fitting = false; } return; }
+    if (vw < 60 || !ctx.layout.rows.length) { fitKey = fitKeyNow(); fitting = true; try { render(); } finally { fitting = false; } return; }
     fitting = true;
     try {
       // Measure labels, milestone diamonds, connection handles and routed elbows together.
@@ -410,8 +418,8 @@ export function createGantt(ctx) {
   }
   function goToday() { fitMode = false; updateSeg(); queueView(); gb.scrollTo({ left: xOf(today) - gb.clientWidth / 2, behavior: 'smooth' }); }
   function reveal(id, horizontal) {
-    const i = store.rows.findIndex((t) => t.id === id); if (i < 0) return;
-    const top = i * dims.row, bot = top + dims.row, vh = gb.clientHeight - 12;
+    const top = ctx.layout.top(id); if (top < 0) return;
+    const bot = top + dims.row, vh = gb.clientHeight - 12;
     if (top < gb.scrollTop) gb.scrollTop = top; else if (bot > gb.scrollTop + vh) gb.scrollTop = bot - vh;
     if (horizontal && !fitMode) {
       const f = store.info.get(id), x1 = xOf(f.start), x2 = xOf(f.end);
@@ -500,21 +508,21 @@ export function createGantt(ctx) {
   }
 
   function linkStep() {
-    const cx = contentX(drag.lastX), cy = contentY(drag.lastY), rows = store.rows;
-    const fi = rows.findIndex((t) => t.id === drag.id), [ax, ay] = anchor(drag.id, drag.end, fi);
+    const cx = contentX(drag.lastX), cy = contentY(drag.lastY);
+    const [ax, ay] = anchor(drag.id, drag.end, ctx.layout.top(drag.id));
     let target = null, bad = false;
-    const ri = Math.floor(cy / dims.row), t = rows[ri];
+    const t = ctx.layout.taskAt(cy);
     if (t && t.id !== drag.id) {
       const f = store.info.get(t.id);
       if (!f.summary) {
         const ms = t.ms, x1 = xOf(f.start) - (ms ? 14 : 0), x2 = xOf(f.end) + (ms ? 14 : 0);
-        if (cx >= x1 - 18 && cx <= x2 + 18) { target = { id: t.id, end: cx < (x1 + x2) / 2 ? 's' : 'f', ri }; bad = !!store.canLink(drag.id, t.id); }
+        if (cx >= x1 - 18 && cx <= x2 + 18) { target = { id: t.id, end: cx < (x1 + x2) / 2 ? 's' : 'f', top: ctx.layout.top(t.id) }; bad = !!store.canLink(drag.id, t.id); }
       }
     }
     for (const [id, el] of barEls) { const on = !!target && !bad && target.id === id; el.querySelector('.dot.s').classList.toggle('target', on && target.end === 's'); el.querySelector('.dot.f').classList.toggle('target', on && target.end === 'f'); }
     drag.target = bad ? null : target;
     let ex = cx, ey = cy;
-    if (target) [ex, ey] = anchor(target.id, target.end, target.ri);
+    if (target) [ex, ey] = anchor(target.id, target.end, target.top);
     const col = bad ? '#e11d48' : '#161513', sx = ax;
     const mx = (sx + ex) / 2;
     linkdrag.setAttribute('width', W); linkdrag.setAttribute('height', H);
@@ -541,7 +549,7 @@ export function createGantt(ctx) {
           const err = await store.addLink(d.id, d.end, d.target.id, d.target.end); if (err && !err.cancelled) ctx.toast(err);
         }
       }
-      else if (commit && d.moved) { const ri = Math.floor(contentY(d.lastY) / dims.row), t = store.rows[ri]; if (t && t.id !== d.id) { const err = store.canLink(d.id, t.id); if (err) ctx.toast(err); } }
+      else if (commit && d.moved) { const t = ctx.layout.taskAt(contentY(d.lastY)); if (t && t.id !== d.id) { const err = store.canLink(d.id, t.id); if (err) ctx.toast(err); } }
     } else await store.endDrag(commit && d.moved, { id: d.id, kind: d.kind });
     } catch (error) { ctx.toast(`${error.message} Download copy is available.`); }
     ctx.requestRender(); queueView(); flushView();

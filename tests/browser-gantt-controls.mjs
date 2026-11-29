@@ -157,7 +157,9 @@ try {
   await page.locator('#critmode [data-crit=show]').click(); await settle();
   assert.equal(await critMode(), 'show');
   assert.equal(await page.locator('#app').evaluate((el) => el.classList.contains('crit-on')), true);
-  assert.equal(await page.locator('#app').evaluate((el) => el.classList.contains('crit-only')), false);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('#gbody .r.gap, .gap-strip').length), 0, 'no hidden-row strips outside Only');
+  const showState = await page.evaluate(() => ({ rows: document.querySelectorAll('#gbody .r[data-id]').length, canvasH: document.querySelector('#canvas').offsetHeight, selected: document.querySelectorAll('#gbody .r.on').length }));
+  assert.equal(showState.selected, 1, 'the task picked before is still selected in Show');
   // Switch to ONLY (critical-path-only focus mode)
   await page.locator('#critmode [data-crit=only]').click(); await settle();
   assert.equal(await critMode(), 'only');
@@ -165,35 +167,74 @@ try {
     const app = document.querySelector('#app');
     const critBars = [...document.querySelectorAll('.bar.critical:not(.summary)')];
     const nonCritBars = [...document.querySelectorAll('.bar:not(.critical):not(.summary)')];
+    const gridRows = [...document.querySelectorAll('#gbody .r[data-id]')];
+    const strips = [...document.querySelectorAll('#gbody .r.gap')], ganttStrips = [...document.querySelectorAll('.gap-strip')];
+    const hiddenNames = strips.map((s) => s.textContent.trim());
+    const tops = [...document.querySelectorAll('.bar')].map((b) => parseFloat(b.style.top)).sort((a, b) => a - b);
     const critLinksHi = document.querySelectorAll('svg.links-hi .lk.crit').length;
-    const nonCritLinksDim = [...document.querySelectorAll('.lk:not(.crit)')].every((l) => l.classList.contains('dim'));
+    const nonCritLinks = [...document.querySelectorAll('.lk:not(.crit)')];
     const legend = document.querySelector('#focusleg');
     return {
       focusing: app.classList.contains('focusing'),
       critOnly: app.classList.contains('crit-only'),
-      allCritInFocus: critBars.length > 0 && critBars.every((b) => !b.classList.contains('dim')),
-      allNonCritDim: nonCritBars.length > 0 && nonCritBars.every((b) => b.classList.contains('dim')),
+      critBars: critBars.length,
+      nonCritBars: nonCritBars.length,
+      stray: gridRows.filter((r) => !r.classList.contains('crit') && !r.classList.contains('sum')).length,
+      rows: gridRows.length,
+      canvasH: document.querySelector('#canvas').offsetHeight,
+      gridH: document.querySelector('#gbody').scrollHeight,
+      strips: strips.length, ganttStrips: ganttStrips.length, hiddenNames,
+      stripH: strips[0]?.getBoundingClientRect().height, ganttStripH: ganttStrips[0]?.getBoundingClientRect().height,
+      stripTopsAligned: strips.length > 0 && strips.every((s, i) => Math.abs((s.getBoundingClientRect().top - document.querySelector('#gbody').getBoundingClientRect().top) - (ganttStrips[i].getBoundingClientRect().top - document.querySelector('#canvas').getBoundingClientRect().top)) < 1.5),
+      barsInsideRows: tops.length > 0 && tops[tops.length - 1] < document.querySelector('#canvas').offsetHeight,
+      selectedRows: document.querySelectorAll('#gbody .r.on').length + document.querySelectorAll('.bar.selected').length,
       critLinksHi,
-      nonCritLinksDim,
+      nonCritLinks: nonCritLinks.length,
       legendVisible: !legend.hidden,
       legendText: legend.textContent,
     };
   });
   assert.equal(onlyState.focusing, true, JSON.stringify(onlyState));
   assert.equal(onlyState.critOnly, true, JSON.stringify(onlyState));
-  assert.equal(onlyState.allCritInFocus, true, JSON.stringify(onlyState));
-  assert.equal(onlyState.allNonCritDim, true, JSON.stringify(onlyState));
+  assert(onlyState.critBars > 0, JSON.stringify(onlyState));
+  assert.equal(onlyState.nonCritBars, 0, `non-critical bars leave the chart: ${JSON.stringify(onlyState)}`);
+  assert.equal(onlyState.stray, 0, `only critical tasks (and their groups) stay in the sheet: ${JSON.stringify(onlyState)}`);
+  assert(onlyState.rows < showState.rows, JSON.stringify({ onlyState, showState }));
+  assert(onlyState.canvasH < showState.canvasH, `the Gantt gets shorter, not just fainter: ${JSON.stringify({ onlyState, showState })}`);
+  assert(onlyState.strips > 0 && onlyState.strips === onlyState.ganttStrips, `each run of hidden rows is one strip in both panes: ${JSON.stringify(onlyState)}`);
+  assert(onlyState.hiddenNames.every((t) => /^\d+ hidden$/.test(t)), JSON.stringify(onlyState));
+  assert(onlyState.stripH > 0 && onlyState.stripH < 24 && Math.abs(onlyState.stripH - onlyState.ganttStripH) < 1, JSON.stringify(onlyState));
+  assert.equal(onlyState.stripTopsAligned, true, `strips line up across the sheet and the Gantt: ${JSON.stringify(onlyState)}`);
+  assert.equal(onlyState.selectedRows, 0, `choosing Only defocuses the earlier selection: ${JSON.stringify(onlyState)}`);
   assert(onlyState.critLinksHi > 0, `critical links elevated to links-hi: ${JSON.stringify(onlyState)}`);
-  assert.equal(onlyState.nonCritLinksDim, true, JSON.stringify(onlyState));
   assert.equal(onlyState.legendVisible, true, JSON.stringify(onlyState));
   assert(onlyState.legendText.includes('Critical path only'), JSON.stringify(onlyState));
+  assert(onlyState.legendText.includes(`Hidden rows ${showState.rows - onlyState.rows}`), JSON.stringify({ onlyState, showState }));
   await page.screenshot({ path: join(evidence, '02-critical-only-focus.png') });
+  // Only critical rows can be picked, and the sheet and the Gantt agree on where each one is
+  const aligned = await page.evaluate(() => [...document.querySelectorAll('#gbody .r[data-id]')].every((r) => {
+    const bar = document.querySelector(`.bar[data-id="${r.dataset.id}"]`); if (!bar) return false;
+    const rowTop = r.getBoundingClientRect().top - document.querySelector('#gbody').getBoundingClientRect().top;
+    const barTop = bar.getBoundingClientRect().top - document.querySelector('#canvas').getBoundingClientRect().top;
+    const row = r.getBoundingClientRect().height;
+    return Math.abs((barTop + bar.getBoundingClientRect().height / 2) - (rowTop + row / 2)) < 2;
+  }));
+  assert.equal(aligned, true, 'every bar sits level with its sheet row');
+  const firstCrit = page.locator('#gbody .r.crit').first(); await firstCrit.locator('[data-col=name]').click(); await settle();
+  assert.equal(await page.locator('#gbody .r.on').count(), 1, 'a critical row can be selected in Only');
+  await page.keyboard.press('ArrowDown'); await settle();
+  const nextId = await page.locator('#gbody .r.on').getAttribute('data-id');
+  assert(await page.locator(`.bar.critical[data-id="${nextId}"], .bar.summary[data-id="${nextId}"]`).count() === 1, 'arrow keys move only among the rows still shown');
   // Reload restores 'only' mode from SQLite
   await saved(); await page.reload(); await page.locator('#gbody .r[data-id="21"]').waitFor(); await settle();
   assert.equal(await critMode(), 'only', 'critical-only mode persists across reload');
   // Return to 'show'
   await page.locator('#critmode [data-crit=show]').click(); await settle();
   assert.equal(await critMode(), 'show');
+  const backState = await page.evaluate(() => ({ rows: document.querySelectorAll('#gbody .r[data-id]').length, strips: document.querySelectorAll('#gbody .r.gap, .gap-strip').length, canvasH: document.querySelector('#canvas').offsetHeight }));
+  assert.equal(backState.rows, showState.rows, 'every row returns when leaving Only');
+  assert.equal(backState.strips, 0, 'the hidden-row strips go away when leaving Only');
+  assert.equal(backState.canvasH, showState.canvasH, 'the Gantt height returns when leaving Only');
   console.log('PASS 3: three-way critical path toggle (off / show / only focus mode) works and persists');
 
   // ---- 4. Stronger menu hover gray, no pill on outside labels, and hover-revealed single-row end dates ----

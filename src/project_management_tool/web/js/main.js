@@ -21,6 +21,7 @@ import { createVersionsUI } from './versionsui.js';
 import { createDelayUI } from './delayui.js';
 import { createAnalysis } from './analysis.js';
 import { initDensity, setDensity, fitDensity, dims } from './dims.js';
+import { buildLayout } from './critview.js';
 
 const $ = (s) => document.querySelector(s);
 diagnostics.record('app.start');
@@ -120,6 +121,8 @@ let raf = 0, toastT = 0, grid, gantt, sheets;
 const ctx = {
   store, ui, storage,
   rel: null, critOnly: false, critKeep: null,
+  // The rows both panes lay out: every visible row, or in Critical path only just the critical ones with "N hidden" strips between them.
+  layout: buildLayout(store.rows, null),
   // css classes for a task row/bar given the current selection (focus mode or critical-path-only mode)
   relClass(id) {
     if (this.critOnly) {
@@ -184,7 +187,15 @@ function renderAll() {
   if (ui.linkId != null && !store.links.some((link) => link.id === ui.linkId)) ui.linkId = null;
   // Critical-only mode: focus exclusively on critical-path items (and their critical links), dimming everything else.
   ctx.critOnly = store.critical && store.criticalOnly;
-  ctx.critKeep = ctx.critOnly ? new Set(store.tasks.filter((t) => store.info.get(t.id).critical).map((t) => t.id)) : null;
+  // While a bar is dragged the set is held, so rows do not vanish or reappear under the pointer as the path shifts.
+  if (!ctx.critOnly) ctx.critKeep = null;
+  else if (!(ctx.critKeep && gantt?.isDragging())) ctx.critKeep = new Set(store.tasks.filter((t) => store.info.get(t.id).critical).map((t) => t.id));
+  ctx.layout = buildLayout(store.rows, ctx.critKeep);
+  if (ctx.critOnly) { // nothing outside the path stays selected
+    if (ui.selId != null && !ctx.layout.has(ui.selId)) { ui.selId = null; rememberSelection(); }
+    const link = ui.linkId == null ? null : store.links.find((l) => l.id === ui.linkId);
+    if (link && !(ctx.layout.has(link.from) && ctx.layout.has(link.to))) { ui.linkId = null; rememberSelection(); }
+  }
   ctx.rel = !ctx.critOnly && ui.focus && ui.selId != null ? store.related(ui.selId) : null;
   $('#app').classList.toggle('focusing', !!ctx.rel || ctx.critOnly);
   $('#app').classList.toggle('crit-only', ctx.critOnly);
@@ -192,7 +203,7 @@ function renderAll() {
     const lg = $('#focusleg');
     if (ctx.critOnly) {
       lg.hidden = false;
-      setHTML(lg, `<b>Critical path only</b><span class="k crit-k"><i></i>In focus <em>${store.critCount}</em></span>`);
+      setHTML(lg, `<b>Critical path only</b><span class="k crit-k"><i></i>In focus <em>${store.critCount}</em></span><span class="k">Hidden rows <em>${ctx.layout.hidden}</em></span>`);
     } else if (ctx.rel) {
       const n = (s) => ctx.rel[s].size;
       lg.hidden = false;
@@ -201,6 +212,7 @@ function renderAll() {
       lg.hidden = true;
     }
   }
+  // Sized by every visible row, not just the critical ones, so Adaptive rows keep their height when Only hides the rest and the chart gets shorter.
   fitDensity($('#gb').clientHeight, store.rows.length);
   $('#density').value = dims.name;
   ctx.delay.refresh();
@@ -280,13 +292,18 @@ $('#optFocus').checked = ui.focus;
 $('#optFocus').addEventListener('change', (e) => { const value = e.target.checked; e.target.checked = ui.focus; void run(async () => { await appState.setItem('pm-focus', value ? '1' : '0'); ui.focus = value; renderAll(); }); });
 {
   const cm = $('#critmode'), modes = ['off', 'show', 'only'];
-  cm.addEventListener('click', (e) => { const b = e.target.closest('button[data-crit]'); if (b) void run(() => store.setCriticalMode(b.dataset.crit)); });
+  // Choosing Only defocuses everything else: no task or link stays selected, and no relationship popup stays open.
+  const setMode = (mode) => {
+    if (mode === 'only' && store.criticalMode() !== 'only') { ui.selId = null; ui.linkId = null; gantt.closePop(); rememberSelection(); }
+    return store.setCriticalMode(mode);
+  };
+  cm.addEventListener('click', (e) => { const b = e.target.closest('button[data-crit]'); if (b) void run(() => setMode(b.dataset.crit)); });
   cm.addEventListener('keydown', (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     const cur = modes.indexOf(store.criticalMode());
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? 2 : (cur + (e.key === 'ArrowRight' ? 1 : 2)) % 3;
-    void run(() => store.setCriticalMode(modes[next]));
+    void run(() => setMode(modes[next]));
     cm.querySelector(`[data-crit="${modes[next]}"]`)?.focus();
   });
 }
@@ -321,7 +338,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); void run(act.indent); return; }
   if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); void run(act.outdent); return; }
-  if (ui.selId == null) { if (e.key.startsWith('Arrow') && (e.target === document.body || e.target.id === 'gx')) { e.preventDefault(); ctx.select(store.rows[0]?.id, 'name'); } return; }
+  if (ui.selId == null) { if (e.key.startsWith('Arrow') && (e.target === document.body || e.target.id === 'gx')) { e.preventDefault(); ctx.select(ctx.layout.rows[0]?.id, 'name'); } return; }
   const mv = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] }[e.key];
   if (mv) { e.preventDefault(); grid.moveSel(...mv); return; }
   if (e.key === 'Tab') { e.preventDefault(); grid.moveSel(0, e.shiftKey ? -1 : 1); return; }
