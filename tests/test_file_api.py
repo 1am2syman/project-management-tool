@@ -59,6 +59,18 @@ class FileApiTests(unittest.TestCase):
         return {'Host': self.host, 'Origin': self.origin, 'X-Plan-Session': self.server.file_session,
                 'X-Plan-Client': 'client', 'Content-Type': 'application/json'}
 
+    def test_update_guard_tracks_an_active_file_chooser_until_cancelled(self):
+        service = self.server.file_service
+        assert service is not None
+        self.assertFalse(service.has_pending_operations())
+        service.start('client', 'update-guard', 'open')
+        self.assertTrue(service.has_pending_operations())
+        self.chooser.requests[-1].set_result(None)
+        deadline = time.monotonic() + 2
+        while service.has_pending_operations() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(service.has_pending_operations())
+
     def test_locked_and_permission_errors_are_actionable_without_path_disclosure(self):
         assert self.server.file_service is not None
         class WindowsPermissionError(PermissionError):

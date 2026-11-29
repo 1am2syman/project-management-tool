@@ -135,6 +135,7 @@ try {
   await p2.goto(s2.url);
   await p2.locator('#gbody .r[data-id="21"]').waitFor();
   assert.equal(await p2.locator('#quitbtn').isVisible(), false, 'Quit button must be hidden in browser-only mode');
+  assert.equal(await p2.locator('#updatebtn').isVisible(), false, 'Update button must be hidden in browser-only mode');
   await ctx2.close();
 
   console.log('PASS browser-quit: clean confirm/cancel, read-only warning, unconfirmed-save warning, graceful server exit, and browser-only hide');

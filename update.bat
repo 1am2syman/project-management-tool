@@ -1,6 +1,12 @@
 @echo off
 setlocal DisableDelayedExpansion
-pushd "%~dp0"
+set "PLAN_AUTOMATIC="
+if "%~1"=="--automatic" set "PLAN_AUTOMATIC=1"
+if defined PLAN_AUTOMATIC (
+    pushd "%PLAN_UPDATE_ROOT%"
+) else (
+    pushd "%~dp0"
+)
 if errorlevel 1 goto folder_error
 
 git --version >nul 2>&1
@@ -23,13 +29,35 @@ del /f /q ".git\index.lock" >nul 2>&1
 git rev-parse --verify --quiet "@{u}" >nul 2>&1
 if errorlevel 1 goto upstream_error
 
+if defined PLAN_AUTOMATIC goto automatic_target
 echo Checking for updates...
 git fetch --prune
 if errorlevel 1 goto fetch_error
+set "PLAN_TARGET=@{u}"
+goto target_ready
+
+:automatic_target
+rem The UI already fetched and approved this exact commit. Do not fetch a
+rem different version after consent or depend on a branch moving during shutdown.
+if not defined PLAN_UPDATE_TARGET goto upstream_error
+set "PLAN_TARGET=%PLAN_UPDATE_TARGET%"
+git cat-file -e "%PLAN_TARGET%^{commit}" >nul 2>&1
+if errorlevel 1 goto upstream_error
+set "PLAN_HEAD="
+for /f "delims=" %%i in ('git rev-parse HEAD') do set "PLAN_HEAD=%%i"
+if not "%PLAN_HEAD%"=="%PLAN_UPDATE_HEAD%" goto changed_error
+
+:target_ready
 
 set "PLAN_LOCAL="
 for /f "delims=" %%i in ('git status --porcelain') do set "PLAN_LOCAL=1"
 if not defined PLAN_LOCAL goto update_ready
+if not defined PLAN_AUTOMATIC goto ask_backup
+if "%PLAN_UPDATE_BACKUP%"=="1" goto update_ready
+echo Changed app files need backup approval. Check for updates again in Plan.
+goto checkout_error
+
+:ask_backup
 
 echo.
 echo Some app files in this folder have been changed or added on this computer.
@@ -58,7 +86,7 @@ rem Labels and goto must not be used below this point.
             echo Update stopped while backing up local app files. A backup may already be in Git stash.
             echo Close programs using files in the Plan folder, then run update.bat again.
             popd
-            pause
+            if not defined PLAN_AUTOMATIC pause
             endlocal
             exit /b 1
         )
@@ -66,12 +94,12 @@ rem Labels and goto must not be used below this point.
         echo If you need those app changes back, ask the person who maintains Plan.
         echo Your saved projects in Documents\Plan were not changed.
     )
-    git reset --hard --quiet "@{u}" <nul
+    git reset --hard --quiet "%PLAN_TARGET%" <nul
     if errorlevel 1 (
         echo.
         echo Update did not finish. Close programs using files in the Plan folder, then run update.bat again.
         popd
-        pause
+        if not defined PLAN_AUTOMATIC pause
         endlocal
         exit /b 1
     )
@@ -82,7 +110,7 @@ rem Labels and goto must not be used below this point.
         echo.
         echo Update did not finish. Close programs using files in the Plan folder, then run update.bat again.
         popd
-        pause
+        if not defined PLAN_AUTOMATIC pause
         endlocal
         exit /b 1
     )
@@ -94,15 +122,19 @@ rem Labels and goto must not be used below this point.
         git status --short
         echo Close programs using these files, then run update.bat again.
         popd
-        pause
+        if not defined PLAN_AUTOMATIC pause
         endlocal
         exit /b 1
     )
     echo.
     git --no-pager log -1 "--format=Plan is up to date: %%h %%s"
-    echo Open Plan from the Start Menu or run start.bat.
+    if defined PLAN_AUTOMATIC (
+        >"%PLAN_UPDATE_RESULT%" echo installed
+    ) else (
+        echo Open Plan from the Start Menu or run start.bat.
+    )
     popd
-    pause
+    if not defined PLAN_AUTOMATIC pause
     endlocal
     exit /b 0
 )
@@ -111,12 +143,16 @@ rem Labels and goto must not be used below this point.
 echo.
 echo Update cancelled. Your app files and saved projects were not changed.
 popd
-pause
+if not defined PLAN_AUTOMATIC pause
 endlocal & exit /b 0
 
 :choice_error
 echo.
 echo Could not read your choice. The update was cancelled without changing app files.
+goto checkout_error
+
+:changed_error
+echo The app version changed since the update check. Reopen Plan and check again.
 goto checkout_error
 
 :running_error
@@ -149,10 +185,10 @@ echo This folder is not a Git checkout. Use the cloned repository, not a ZIP dow
 
 :checkout_error
 popd
-pause
+if not defined PLAN_AUTOMATIC pause
 endlocal & exit /b 1
 
 :folder_error
 echo Could not open the Plan folder. Run update.bat from your cloned repository.
-pause
+if not defined PLAN_AUTOMATIC pause
 endlocal & exit /b 1

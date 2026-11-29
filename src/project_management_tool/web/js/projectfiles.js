@@ -681,5 +681,5 @@ export function createProjectFiles(ctx, browser = window) {
     // Each action awaits blur-triggered edits before reading its project.
     if (e.key.toLowerCase() === 'o') void open(); else if (e.shiftKey) void saveAs(); else void save();
   }, true);
-  return { open, save, saveAs, downloadCopy };
+  return { open, save, saveAs, downloadCopy, isBusy: () => busy };
 }

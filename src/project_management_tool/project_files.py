@@ -345,6 +345,13 @@ class FileService:
             result['hasSnapshot'] = row['content'] is not None
         return result
 
+    def has_pending_operations(self):
+        """Do not shut down an active chooser or an unacknowledged file write."""
+        with self._lifecycle, contextlib.closing(self._connect()) as db:
+            return db.execute(
+                "SELECT 1 FROM operations WHERE workspace=? AND stage IN ('choosing','ready','writing') LIMIT 1",
+                (self.workspace,)).fetchone() is not None
+
     def diagnostics(self):
         with self._event_lock:
             events = list(self._events)

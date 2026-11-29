@@ -35,13 +35,17 @@ If you already use uv for development, `uv run --locked project-management-tool`
 
 ## Update the app
 
-On Windows:
+In the **Windows desktop app**, click **Update** at the bottom right of the footer. Plan checks for updates while staying open. If an update is available, choose **Update & restart**: Plan waits for saved changes, closes, installs the checked version and reopens the same saved workspace with the same launch options. If app files have been changed locally, you must first select **Back up changed app files**; those changes are kept in Git stash and are not reapplied automatically. Cancel leaves the app files in place. Finish work in other Plan windows and close file dialogs before updating. An unconfirmed save or unsubmitted edit blocks the update until resolved.
+
+This performs a **full restart**, including the Python server; it does not hot reload. Git and internet access are required. Custom data and browser profile folders must be outside the app folder. The button is disabled outside Windows desktop mode and hidden in browser-only previews. If an update or restart fails after Plan closes, a separate window explains the result and where to find its logs. Close programs using the Plan folder and run `update.bat` to repair an unfinished update. Update logs are kept under `%LOCALAPPDATA%\Plan\updates`.
+
+You can also update manually on Windows:
 
 1. Wait for **Saved to this computer**, then close Plan (and any console server started with `start.bat --no-open`).
 2. Double-click **update.bat** inside the cloned repository. It downloads the latest published version. If app files have been changed or added on this computer, it asks you to choose **1: Back up the changed app files, then update Plan (recommended)** or **2: Cancel and keep the app folder as it is**. Choose 1 to continue; choose 2 to leave your app files untouched. After an update, the folder matches the published version and the window stays open so you can read the result.
 3. Open **Plan** from the Start Menu (or run **start.bat**). It uses the updated source and bundled runtime directly.
 
-The page does not hot reload. For front-end-only JS/CSS/HTML updates, the running server reads the changed files directly with caching disabled: refresh the browser to load them. Python server or dependency updates require a server restart. The stop/update/start procedure above works for both kinds of update.
+When app files are updated externally, the page does not hot reload or prompt for a restart. For front-end-only JS/CSS/HTML updates, the running server reads the changed files directly with caching disabled: refresh the browser to load them. Python server or dependency updates require a server restart. Both **Update & restart** and the manual stop/update/start procedure handle both kinds of update.
 
 The updater requires Git and internet access. Every update repairs the app folder, including a copy left with missing or mixed files by an earlier interrupted update:
 

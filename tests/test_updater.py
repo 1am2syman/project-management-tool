@@ -198,6 +198,51 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assert_updated()
 
+    def run_automatic(self, *, backup=False, head=None):
+        # The UI fetches before approval; the helper only installs local objects.
+        self.git(self.checkout, 'fetch')
+        # Match the UI helper: the script and result are outside the reset tree.
+        job = self.root / 'helper copy'
+        job.mkdir(exist_ok=True)
+        (job / 'update.bat').write_bytes(self.script)
+        env = {**self.env, 'PLAN_UPDATE_ROOT': str(self.checkout),
+               'PLAN_UPDATE_TARGET': self.new_head, 'PLAN_UPDATE_HEAD': head or self.old_head,
+               'PLAN_UPDATE_BACKUP': '1' if backup else '', 'PLAN_UPDATE_RESULT': str(job / 'installed')}
+        result = subprocess.run([os.environ.get('COMSPEC', 'cmd.exe'), '/d', '/c', 'call', 'update.bat', '--automatic'],
+                                cwd=job, env=env, input='', capture_output=True, text=True, timeout=60)
+        return result, job / 'installed'
+
+    def test_automatic_requires_backup_consent_without_reading_input(self):
+        self.change_local_files()
+        result, installed = self.run_automatic()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('backup approval', result.stdout)
+        self.assertFalse(installed.exists())
+        self.assertEqual(self.git(self.checkout, 'rev-parse', 'HEAD').strip(), self.old_head)
+        result, installed = self.run_automatic(backup=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(installed.exists())
+        self.assertNotIn('Choose 1 or 2', result.stdout)
+        self.assert_updated()
+
+    def test_automatic_rejects_checkout_changed_since_check(self):
+        result, installed = self.run_automatic(head='not-the-checked-head')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(installed.exists())
+        self.assertIn('changed since', result.stdout)
+        self.assertEqual(self.git(self.checkout, 'rev-parse', 'HEAD').strip(), self.old_head)
+
+    def test_automatic_installs_pinned_version_after_upstream_moves(self):
+        (self.seed / 'release.txt').write_text('Later publication', encoding='ascii')
+        self.commit('Later publication')
+        self.git(self.seed, 'push', 'origin', 'main')
+        self.git(self.checkout, 'fetch')
+        result, installed = self.run_automatic()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(installed.exists())
+        self.assert_updated()
+        self.assertFalse((self.checkout / 'release.txt').exists())
+
     def test_clean_update_and_repeat_do_not_prompt(self):
         for _ in range(2):
             result, output = self.run_updater("\n")

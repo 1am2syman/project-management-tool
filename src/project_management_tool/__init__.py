@@ -21,7 +21,7 @@ from typing import NoReturn, cast
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from . import desktop_win
+from . import desktop_win, updater
 from .native_dialogs import WindowsDialogs
 from .persistence import (
     MAX_BYTES,
@@ -82,6 +82,11 @@ class PlanServer(http.server.ThreadingHTTPServer):
     app_sessions: desktop_win.AppSessionTracker
     shutdown_lock: threading.Lock
     shutdown_requested: bool
+    mutation_lock: threading.RLock
+    updating: bool
+    update_service: updater.UpdateService | None
+    instance_id: str
+    build_id: str | None
 
     def request_shutdown(self, *, close_delay: float = 0.35) -> bool:
         """Trigger an idempotent asynchronous graceful shutdown."""
@@ -312,7 +317,17 @@ class ProjectHandler(http.server.SimpleHTTPRequestHandler):
             except OSError:
                 self.send_json(503, {"error": "Cannot inspect the installed app source"})
         elif parsed.path == "/api/health":
-            self.send_json(200, {"app": "plan-local", "dataFile": str(self.storage.path)})
+            self.send_json(200, {"app": "plan-local", "dataFile": str(self.storage.path),
+                                 "instance": cast(PlanServer, self.server).instance_id,
+                                 "build": cast(PlanServer, self.server).build_id,
+                                 "desktopReady": not cast(PlanServer, self.server).app_mode or
+                                 cast(PlanServer, self.server).app_sessions.active_session_count() > 0})
+        elif parsed.path == "/api/update":
+            if not self.update_auth():
+                self.send_json(403, {"error": "Update authorization failed"})
+                return
+            service = cast(PlanServer, self.server).update_service
+            self.send_json(200, service.capability() if service else {"available": False, "starting": False})
         elif parsed.path == "/api/app-session":
             self.serve_app_session()
         elif parsed.path == "/api/projects" or parsed.path.startswith("/api/history"):
@@ -392,11 +407,72 @@ class ProjectHandler(http.server.SimpleHTTPRequestHandler):
         finally:
             server.app_sessions.unregister_session(sid)
 
+    def update_auth(self):
+        origin = f"http://127.0.0.1:{cast(PlanServer, self.server).server_port}"
+        return (self._same_loopback_host() and self.headers.get('X-Plan-Update') == '1'
+                and (self.command == 'GET' or self.headers.get('Origin') == origin))
+
+    def update_api(self):
+        server = cast(PlanServer, self.server)
+        if not self.update_auth():
+            self.send_json(403, {'error': 'Update authorization failed'})
+            return
+        service = server.update_service
+        if service is None:
+            self.send_json(409, {'error': 'In-app updates are available in the Windows desktop app. Use update.bat after closing Plan.'})
+            return
+        try:
+            body = self.file_json()
+            if self.path == '/api/update/check' and body == {}:
+                self.send_json(200, service.check())
+                return
+            if self.path != '/api/update/start' or set(body) != {'token', 'backup', 'revision'} or not isinstance(body['backup'], bool):
+                raise ValueError('Invalid update request')
+            with server.mutation_lock:
+                # The same token reconciles a lost acknowledgement without
+                # launching another helper or checking a now-closed file service.
+                if not service.started:
+                    if server.shutdown_requested:
+                        raise updater.UpdateError('Plan is shutting down. Reopen it before updating.')
+                    if self.storage.read()['revision'] != body['revision']:
+                        raise updater.UpdateError('Saved work changed in another window. Reload Plan before updating.')
+                    if server.file_service and server.file_service.has_pending_operations():
+                        raise updater.UpdateError('Finish or cancel the open file operation before updating.')
+                service.start(body['token'], body['backup'])
+                server.updating = True
+            # Shutdown must happen even when the client loses this response.
+            try:
+                self.send_json(200, {'starting': True})
+                self.wfile.flush()
+            finally:
+                server.request_shutdown(close_delay=0.75)
+        except updater.UpdateError as error:
+            self.send_json(409, {'error': str(error)})
+        except (ValueError, TypeError):
+            self.send_json(400, {'error': 'Invalid update request'})
+        except (OSError, sqlite3.Error):
+            self.send_json(503, {'error': 'Could not prepare the update. Plan is still open; close it and run update.bat instead.'})
+
     def do_PUT(self):
-        if not self.file_api():
-            self.send_json(404, {'error': 'Unknown endpoint'})
+        server = cast(PlanServer, self.server)
+        with server.mutation_lock:
+            if server.updating:
+                self.send_json(503, {'error': 'Plan is updating. Wait for it to reopen.'})
+            elif not self.file_api():
+                self.send_json(404, {'error': 'Unknown endpoint'})
 
     def do_POST(self):
+        if urlsplit(self.path).path in ('/api/update/check', '/api/update/start'):
+            self.update_api()
+            return
+        server = cast(PlanServer, self.server)
+        with server.mutation_lock:
+            if server.updating:
+                self.send_json(503, {'error': 'Plan is updating. Wait for it to reopen.'})
+                return
+            self._post()
+
+    def _post(self):
         if self.file_api():
             return
         endpoint = urlsplit(self.path).path
@@ -477,6 +553,12 @@ def create_server(port, data_dir, *, native_files=True, app_mode=False):
     server.app_sessions = desktop_win.AppSessionTracker()
     server.shutdown_lock = threading.Lock()
     server.shutdown_requested = False
+    server.mutation_lock = threading.RLock()
+    server.updating = False
+    server.update_service = None
+    server.instance_id = secrets.token_urlsafe(24)
+    # Capture at startup: reading HEAD later could misidentify old loaded code.
+    server.build_id = updater.installed_commit(desktop_win.repo_root_from_package())
     # Automated tests pass native_files=False: no chooser, no %LOCALAPPDATA%, and the browser
     # fallback is reported as unsupported. Production remains native-first.
     server.file_failed = native_files and native_windows_available()
@@ -622,6 +704,15 @@ def main(argv=None):
             webbrowser.open(url)
         return
     with srv:
+        if os.name == 'nt' and a.app and not a.no_open:
+            repo = desktop_win.repo_root_from_package()
+            repo_key = hashlib.sha256(str(repo.resolve()).lower().encode()).hexdigest()[:16]
+            srv.update_service = updater.UpdateService(
+                repo, launch_args=desktop_win.build_app_cli_args(
+                    str(repo / 'start.py'), port=srv.server_port, data_dir=directory,
+                    profile_dir=a.profile_dir, file_access=a.file_access),
+                data_file=srv.file_storage.path, port=srv.server_port, instance=srv.instance_id,
+                directory=desktop_win.default_local_plan_dir() / 'updates' / repo_key, enabled=True)
         url = f"http://127.0.0.1:{srv.server_port}/"
         tracker_thread = None
         if a.app and os.name == "nt" and not a.no_open:
