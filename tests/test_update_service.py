@@ -33,7 +33,7 @@ class UpdateServiceTests(unittest.TestCase):
         self.run_git(self.root, 'clone', str(self.remote), str(self.seed))
         (self.seed / 'src').mkdir()
         (self.seed / 'src' / 'app.txt').write_text('old')
-        (self.seed / '.gitignore').write_text('__pycache__/\n*.tmp\n')
+        (self.seed / '.gitignore').write_text('__pycache__/\n*.tmp\n*.egg-info\n')
         (self.seed / 'update.bat').write_bytes((ROOT / 'update.bat').read_bytes())
         self.commit('old')
         self.run_git(self.seed, 'push', 'origin', 'main')
@@ -66,6 +66,7 @@ class UpdateServiceTests(unittest.TestCase):
         plan = self.service.check()
         self.assertTrue(plan['available'])
         self.assertFalse(plan['backupRequired'])
+        self.assertFalse(plan['restoreOnly'])
         assert self.service.plan is not None
         self.assertEqual(self.service.plan['target'], target)
         self.assertEqual(self.run_git(self.repo, 'rev-parse', 'HEAD'), head)
@@ -81,7 +82,10 @@ class UpdateServiceTests(unittest.TestCase):
         note = self.repo / 'note.txt'
         note.write_text('first')
         plan = self.service.check()
+        self.assertTrue(plan['available'])
         self.assertTrue(plan['backupRequired'])
+        self.assertTrue(plan['restoreOnly'])
+        self.assertEqual(plan['current'], plan['target'])
         with self.assertRaisesRegex(updater.UpdateError, 'back up'):
             self.service.start(plan['token'], False)
         note.write_text('second')  # Same status; different bytes must invalidate consent.
@@ -92,15 +96,19 @@ class UpdateServiceTests(unittest.TestCase):
         self.service.start(plan['token'], True)
         self.launcher.assert_called_once()
 
-    def test_clean_repeat_and_ignored_source_repair_excluding_caches(self):
+    def test_clean_repeat_ignores_gitignored_files_in_src(self):
         cache = self.repo / 'src' / '__pycache__'
         cache.mkdir()
         (cache / 'old.pyc').write_bytes(b'cache')
-        self.assertFalse(self.service.check()['available'])
-        (self.repo / 'src' / 'obsolete.tmp').write_text('stray ignored source')
+        egg = self.repo / 'src' / 'project_management_tool.egg-info'
+        egg.mkdir()
+        (egg / 'PKG-INFO').write_text('Metadata-Version: 2.1\n')
+        (self.repo / 'src' / 'obsolete.tmp').write_text('stray ignored file')
         plan = self.service.check()
-        self.assertTrue(plan['available'])
+        self.assertFalse(plan['available'])
         self.assertFalse(plan['backupRequired'])
+        self.assertTrue(plan['restoreOnly'])
+        self.assertEqual(plan['current'], plan['target'])
 
     def test_failed_handoff_and_expired_or_unknown_approval_leave_app_running(self):
         self.publish()

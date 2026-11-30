@@ -61,12 +61,22 @@ try {
   assert.equal(starts, 0);
   assert.equal(await page.locator('#app').evaluate(el => el.inert), false);
 
+  // Same-version local changes offer restore wording without a self-arrow version line.
+  check = { token: 'approval', available: true, current: 'samehash', target: 'samehash', backupRequired: true, restoreOnly: true };
+  await button.click();
+  await dialog.getByRole('button', { name: 'Restore & restart', exact: true }).waitFor();
+  assert.equal(await dialog.getByText('Version samehash', { exact: true }).count(), 1);
+  assert.equal(await dialog.getByText('→').count(), 0);
+  assert.equal(await dialog.locator('[data-update-confirm]').isDisabled(), true);
+  await dialog.locator('[data-update-cancel]').click();
+
   // A cell edit must reach SQLite before any update confirmation is shown.
   await page.locator('#gbody .r[data-id="3"] [data-col=name]').dblclick();
   await page.locator('.editor').fill('Persist before update');
-  check = { ...check, available: true, backupRequired: true };
+  check = { token: 'approval', available: true, current: 'oldhash', target: 'newhash', backupRequired: true, restoreOnly: false };
   await button.click();
-  await dialog.locator('[data-update-confirm]').waitFor();
+  await dialog.getByRole('button', { name: 'Update & restart', exact: true }).waitFor();
+  assert.equal(await dialog.getByText('Version oldhash → newhash', { exact: true }).count(), 1);
   const saved = await (await page.request.get(`${url}api/projects`)).json();
   assert.equal(saved.state.workbook.sheets[0].data.tasks.find(t => t.id === 3).name, 'Persist before update');
   assert.equal(await dialog.locator('[data-update-confirm]').isDisabled(), true);

@@ -67,11 +67,15 @@ export function createUpdate(ctx, { grid, flushSelection }) {
         actions.querySelector('button').addEventListener('click', dialog.close);
         return;
       }
-      summary.textContent = 'Plan will close, install the update and reopen your saved workspace. Finish work in any other Plan windows first.';
+      const restoreOnly = Boolean(plan.restoreOnly ?? (plan.current && plan.current === plan.target));
+      const confirmLabel = restoreOnly ? 'Restore & restart' : 'Update & restart';
+      summary.textContent = restoreOnly
+        ? 'Plan is already on the latest version, but app files in this folder were changed. Plan will close, restore the published files and reopen your saved workspace. Finish work in any other Plan windows first.'
+        : 'Plan will close, install the update and reopen your saved workspace. Finish work in any other Plan windows first.';
       setHTML(actions, (plan.backupRequired ?
         '<label class="update-backup"><input type="checkbox" data-update-backup> Back up changed app files, then replace them with the published version.</label><p class="muted">The backup stays in this folder’s update history. It is not reapplied automatically. Your saved projects are kept.</p>' : '') +
-        `<p class="muted">Version ${esc(plan.current)} → ${esc(plan.target)}</p>` +
-        '<div class="quit-foot"><span class="grow"></span><button type="button" data-update-cancel>Cancel</button><button type="button" class="primary" data-update-confirm>Update & restart</button></div>');
+        `<p class="muted">${restoreOnly ? `Version ${esc(plan.current)}` : `Version ${esc(plan.current)} → ${esc(plan.target)}`}</p>` +
+        `<div class="quit-foot"><span class="grow"></span><button type="button" data-update-cancel>Cancel</button><button type="button" class="primary" data-update-confirm>${confirmLabel}</button></div>`);
       const confirm = actions.querySelector('[data-update-confirm]');
       const backup = actions.querySelector('[data-update-backup]');
       confirm.disabled = !!plan.backupRequired;
@@ -91,7 +95,9 @@ export function createUpdate(ctx, { grid, flushSelection }) {
         storage.allowQuitUnload?.();
         globalThis.PlanAppSession?.close?.();
         dialog.setPending(false);
-        summary.textContent = 'Updating Plan… It will reopen automatically. If the update needs attention, a separate window will show the result.';
+        summary.textContent = restoreOnly
+          ? 'Restoring Plan… It will reopen automatically. If the restore needs attention, a separate window will show the result.'
+          : 'Updating Plan… It will reopen automatically. If the update needs attention, a separate window will show the result.';
         setHTML(actions, '');
         dialog.setPending(true);
         diagnostics.record('app.update.handoff');
@@ -108,7 +114,7 @@ export function createUpdate(ctx, { grid, flushSelection }) {
             const status = await request('');
             if (status.starting) { handedOff(); return; }
             uncertain = false;
-            confirm.textContent = 'Update & restart';
+            confirm.textContent = confirmLabel;
             errorEl.textContent = 'No update has started. You can try again.';
           } catch { errorEl.textContent = 'Could not confirm the update status. Keep this window open and check again.'; }
           settle();

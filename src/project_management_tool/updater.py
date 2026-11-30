@@ -98,13 +98,12 @@ class UpdateService:
             target = git(self.repo, 'rev-parse', '@{u}').decode('ascii').strip()
             head = git(self.repo, 'rev-parse', 'HEAD').decode('ascii').strip()
             state, dirty = checkout_state(self.repo)
-            repair = bool(git(self.repo, 'clean', '-ndx', '-e', '__pycache__/', '--', 'src').strip())
             token = secrets.token_urlsafe(24)
             self.plan = {'token': token, 'target': target, 'head': head, 'state': state,
-                         'backup': dirty, 'available': head != target or dirty or repair,
+                         'backup': dirty, 'available': head != target or dirty,
                          'expires': time.monotonic() + 600}
             return {'token': token, 'available': self.plan['available'], 'backupRequired': dirty,
-                    'current': head[:12], 'target': target[:12]}
+                    'restoreOnly': head == target, 'current': head[:12], 'target': target[:12]}
         finally:
             self.lock.release()
 
